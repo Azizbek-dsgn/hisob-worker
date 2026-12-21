@@ -98,12 +98,12 @@ def clean_add(add):
     return out
 
 
-def ask_claude(question: str, context, run=subprocess.run, claude: str | None = None):
-    """(reply, add|None) qaytaradi; har qanday xatoda qisqa RuntimeError."""
+def run_claude(prompt: str, run=subprocess.run, claude: str | None = None) -> dict:
+    """Claude'ning JSON javobidagi birinchi obyekt; har qanday xatoda qisqa RuntimeError."""
     claude = claude or shutil.which("claude")
     if not claude:
         raise RuntimeError("claude topilmadi")
-    command = [claude, "-p", build_prompt(question, context), "--output-format", "json", "--model", "sonnet",
+    command = [claude, "-p", prompt, "--output-format", "json", "--model", "sonnet",
                "--max-turns", "1", "--tools", "", "--strict-mcp-config", "--no-session-persistence"]
     try:
         with tempfile.TemporaryDirectory(prefix="hisob-ask-") as folder:
@@ -122,7 +122,21 @@ def ask_claude(question: str, context, run=subprocess.run, claude: str | None = 
     reply = data.get("reply") if data else None
     if not isinstance(reply, str) or not reply.strip():
         raise RuntimeError("claude: javob tushunarsiz")
-    return reply.strip()[:MAX_REPLY], clean_add(data.get("add"))
+    return data
+
+
+def ask_claude(question: str, context, run=subprocess.run, claude: str | None = None):
+    """Eski (v1) savol: (reply, add|None)."""
+    data = run_claude(build_prompt(question, context), run=run, claude=claude)
+    return data["reply"].strip()[:MAX_REPLY], clean_add(data.get("add"))
+
+
+def ask_v2(prompt: str, run=subprocess.run, claude: str | None = None) -> dict:
+    """v2 savol (prompt serverda quriladi): {reply, actions}."""
+    data = run_claude(prompt, run=run, claude=claude)
+    actions = data.get("actions")
+    actions = [a for a in actions if isinstance(a, dict)][:30] if isinstance(actions, list) else []
+    return {"reply": data["reply"].strip()[:MAX_REPLY], "actions": actions}
 
 
 def deliver(timeout: float = 30) -> None:
@@ -134,20 +148,26 @@ def deliver(timeout: float = 30) -> None:
         pass  # Telegram yo'q yoki yopiq: ilova javobni o'zi oladi
 
 
-def step(secret: str, call=rpc, ask=ask_claude, send=deliver) -> bool:
+def step(secret: str, call=rpc, ask=ask_claude, send=deliver, ask2=ask_v2) -> bool:
     """Bitta ishni bajaradi. Ish bo'lsa True."""
-    job = call("hisob_dev_voice_take", {"p_secret": secret, "p_kinds": ["ask"]})
+    job = call("hisob_dev_voice_take", {"p_secret": secret, "p_kinds": ["ask", "ask2"]})
     STATE["last_poll"] = time.time()
     if not isinstance(job, dict) or job.get("kind") != "ask":
         return False
     job_id = job["job_id"]
     try:
-        reply, add = ask(job.get("question") or "", job.get("context"))
+        if isinstance(job.get("prompt"), str):
+            result = ask2(job["prompt"])
+        else:
+            reply, add = ask(job.get("question") or "", job.get("context"))
     except Exception as e:
         call("hisob_dev_voice_fail", {"p_secret": secret, "p_job_id": job_id, "p_error": str(e)[:200]})
         STATE["error"] = str(e)[:200]
     else:
-        call("hisob_dev_ask_done", {"p_secret": secret, "p_job_id": job_id, "p_reply": reply, "p_add": add})
+        if isinstance(job.get("prompt"), str):
+            call("hisob_dev_ask_apply", {"p_secret": secret, "p_job_id": job_id, "p_result": result})
+        else:
+            call("hisob_dev_ask_done", {"p_secret": secret, "p_job_id": job_id, "p_reply": reply, "p_add": add})
         STATE["error"] = None
     STATE["jobs"] += 1
     STATE["last_job"] = time.time()

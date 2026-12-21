@@ -46,11 +46,31 @@ class StepTests(unittest.TestCase):
             return {"job_id": "j1", "kind": "ask", "question": "q", "context": {}} if name == "hisob_dev_voice_take" else None
         self.assertTrue(worker.step("s", call=call, ask=lambda q, c: ("javob", None), send=lambda: calls.append(("send", None))))
         self.assertEqual(calls[1], ("hisob_dev_ask_done", {"p_secret": "s", "p_job_id": "j1", "p_reply": "javob", "p_add": None}))
-        self.assertEqual(calls[0][1]["p_kinds"], ["ask"]); self.assertEqual(calls[-1][0], "send")
+        self.assertEqual(calls[0][1]["p_kinds"], ["ask", "ask2"]); self.assertEqual(calls[-1][0], "send")
         calls.clear()
         def boom(q, c): raise RuntimeError("claude: xatolik")
         worker.step("s", call=call, ask=boom, send=lambda: None)
         self.assertEqual(calls[1][0], "hisob_dev_voice_fail")
+
+
+class V2Tests(unittest.TestCase):
+    def test_prompt_job_uses_apply(self):
+        calls = []
+        def call(name, payload):
+            calls.append((name, payload))
+            return {"job_id": "j2", "kind": "ask", "prompt": "P"} if name == "hisob_dev_voice_take" else None
+        seen = {}
+        def ask2(p):
+            seen["p"] = p
+            return {"reply": "ok", "actions": [{"op": "delete_entry", "id": "x"}]}
+        worker.step("s", call=call, ask2=ask2, send=lambda: None)
+        self.assertEqual(seen["p"], "P")
+        self.assertEqual(calls[1], ("hisob_dev_ask_apply", {"p_secret": "s", "p_job_id": "j2",
+                                    "p_result": {"reply": "ok", "actions": [{"op": "delete_entry", "id": "x"}]}}))
+
+    def test_ask_v2_filters_actions(self):
+        run = lambda *a, **k: done('{"reply": " Bajardim ", "actions": [{"op": "add"}, "bad", 5]}')
+        self.assertEqual(worker.ask_v2("P", run=run, claude="c"), {"reply": "Bajardim", "actions": [{"op": "add"}]})
 
 
 class RegisterTests(unittest.TestCase):
