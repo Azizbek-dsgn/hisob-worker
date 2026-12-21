@@ -1,0 +1,14 @@
+services:
+  - type: web
+    name: hisob-worker
+    runtime: docker
+    plan: free
+    dockerfilePath: ./Dockerfile
+    healthCheckPath: /
+    envVars:
+      - key: HISOB_DEVICE_SECRET
+        generateValue: true
+      - key: CLAUDE_CODE_OAUTH_TOKEN
+        sync: false
+      - key: HISOB_LINK_CODE
+        sync: false
