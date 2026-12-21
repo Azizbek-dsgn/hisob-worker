@@ -60,17 +60,41 @@ class V2Tests(unittest.TestCase):
             calls.append((name, payload))
             return {"job_id": "j2", "kind": "ask", "prompt": "P"} if name == "hisob_dev_voice_take" else None
         seen = {}
-        def ask2(p):
-            seen["p"] = p
+        def ask2(p, image=None):
+            seen["p"] = p; seen["img"] = image
             return {"reply": "ok", "actions": [{"op": "delete_entry", "id": "x"}]}
         worker.step("s", call=call, ask2=ask2, send=lambda: None)
-        self.assertEqual(seen["p"], "P")
+        self.assertEqual(seen["p"], "P"); self.assertIsNone(seen["img"])
         self.assertEqual(calls[1], ("hisob_dev_ask_apply", {"p_secret": "s", "p_job_id": "j2",
                                     "p_result": {"reply": "ok", "actions": [{"op": "delete_entry", "id": "x"}]}}))
 
     def test_ask_v2_filters_actions(self):
         run = lambda *a, **k: done('{"reply": " Bajardim ", "actions": [{"op": "add"}, "bad", 5]}')
         self.assertEqual(worker.ask_v2("P", run=run, claude="c"), {"reply": "Bajardim", "actions": [{"op": "add"}]})
+
+
+class PhotoTests(unittest.TestCase):
+    def test_image_job_written_and_read_tool_only(self):
+        seen = {}
+        def run(cmd, cwd=None, **k):
+            seen["cmd"] = cmd
+            path = cmd[2].split("RASM: ")[1].strip()
+            seen["ok"] = path.startswith(cwd) and path.endswith(".png") and open(path, "rb").read() == b"\x89PNGxx"
+            return done('{"reply": "Qo\'shdim", "actions": [{"op": "add", "type": "expense", "amount": 5}]}')
+        out = worker.ask_v2("P", run=run, claude="c", image=b"\x89PNGxx")
+        self.assertTrue(seen["ok"]); self.assertEqual(out["actions"][0]["amount"], 5)
+        self.assertEqual(seen["cmd"][seen["cmd"].index("--tools") + 1], "Read")
+        self.assertEqual(seen["cmd"][seen["cmd"].index("--allowedTools") + 1], "Read")
+
+    def test_step_decodes_image(self):
+        seen = {}
+        def call(name, payload):
+            return {"job_id": "j3", "kind": "ask", "prompt": "P", "image_b64": "/9j/4A=="} if name == "hisob_dev_voice_take" else None
+        def ask2(p, image=None):
+            seen["img"] = image
+            return {"reply": "ok", "actions": []}
+        worker.step("s", call=call, ask2=ask2, send=lambda: None)
+        self.assertEqual(seen["img"], b"\xff\xd8\xff\xe0")
 
 
 class RegisterTests(unittest.TestCase):

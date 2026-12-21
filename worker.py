@@ -2,11 +2,12 @@
 
 Supabase navbatidan faqat 'ask' ishlarini oladi, foydalanuvchining Claude obunasi
 (CLAUDE_CODE_OAUTH_TOKEN, `claude setup-token` bilan olinadi) orqali `claude -p` bilan javob
-yozadi va Telegram javoblarini yuborishni so'raydi. Ovozli yozuv va cheklar Mac'da qoladi.
+yozadi va Telegram javoblarini yuborishni so'raydi. Telegram'dagi chek rasmlarini ham o'qiydi; ovozli yozuv va QR cheklar Mac'da qoladi.
 Savol, ma'lumot va javob log'ga yozilmaydi. Sirlar faqat Space secrets'da.
 """
 from __future__ import annotations
 
+import base64
 import json
 import logging
 import os
@@ -98,15 +99,32 @@ def clean_add(add):
     return out
 
 
-def run_claude(prompt: str, run=subprocess.run, claude: str | None = None) -> dict:
-    """Claude'ning JSON javobidagi birinchi obyekt; har qanday xatoda qisqa RuntimeError."""
+def image_name(image: bytes) -> str:
+    if image[:4] == b"\x89PNG":
+        return "chek.png"
+    if image[:4] == b"RIFF" and image[8:12] == b"WEBP":
+        return "chek.webp"
+    return "chek.jpg"
+
+
+def run_claude(prompt: str, run=subprocess.run, claude: str | None = None, image: bytes | None = None) -> dict:
+    """Claude'ning JSON javobidagi birinchi obyekt; har qanday xatoda qisqa RuntimeError.
+    Rasm bo'lsa vaqtinchalik papkaga yoziladi va faqat Read asbobi yoqiladi."""
     claude = claude or shutil.which("claude")
     if not claude:
         raise RuntimeError("claude topilmadi")
-    command = [claude, "-p", prompt, "--output-format", "json", "--model", "sonnet",
-               "--max-turns", "1", "--tools", "", "--strict-mcp-config", "--no-session-persistence"]
     try:
         with tempfile.TemporaryDirectory(prefix="hisob-ask-") as folder:
+            if image:
+                path = os.path.join(folder, image_name(image))
+                with open(path, "wb") as fh:
+                    fh.write(image)
+                prompt = f"{prompt}\nRASM: {path}\n"
+                tools = ["--max-turns", "4", "--tools", "Read", "--allowedTools", "Read"]
+            else:
+                tools = ["--max-turns", "1", "--tools", ""]
+            command = [claude, "-p", prompt, "--output-format", "json", "--model", "sonnet", *tools,
+                       "--strict-mcp-config", "--no-session-persistence"]
             done = run(command, capture_output=True, text=True, timeout=TIMEOUT, cwd=folder, env=dict(os.environ))
     except subprocess.TimeoutExpired:
         raise RuntimeError("claude: vaqt tugadi") from None
@@ -131,9 +149,9 @@ def ask_claude(question: str, context, run=subprocess.run, claude: str | None = 
     return data["reply"].strip()[:MAX_REPLY], clean_add(data.get("add"))
 
 
-def ask_v2(prompt: str, run=subprocess.run, claude: str | None = None) -> dict:
-    """v2 savol (prompt serverda quriladi): {reply, actions}."""
-    data = run_claude(prompt, run=run, claude=claude)
+def ask_v2(prompt: str, run=subprocess.run, claude: str | None = None, image: bytes | None = None) -> dict:
+    """v2 savol (prompt serverda quriladi, ixtiyoriy chek rasmi bilan): {reply, actions}."""
+    data = run_claude(prompt, run=run, claude=claude, image=image)
     actions = data.get("actions")
     actions = [a for a in actions if isinstance(a, dict)][:30] if isinstance(actions, list) else []
     return {"reply": data["reply"].strip()[:MAX_REPLY], "actions": actions}
@@ -157,7 +175,8 @@ def step(secret: str, call=rpc, ask=ask_claude, send=deliver, ask2=ask_v2) -> bo
     job_id = job["job_id"]
     try:
         if isinstance(job.get("prompt"), str):
-            result = ask2(job["prompt"])
+            image = base64.b64decode(job["image_b64"]) if isinstance(job.get("image_b64"), str) else None
+            result = ask2(job["prompt"], image=image)
         else:
             reply, add = ask(job.get("question") or "", job.get("context"))
     except Exception as e:
